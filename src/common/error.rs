@@ -114,6 +114,9 @@ pub enum ErrorKind {
     TlsServerNotTls13,
     TlsMissingServerKey,
     TlsAes128GcmDecryptFailed,
+    TlsHandshakeFailed,
+    TlsReadFailed,
+    TlsWriteFailed,
 
     // Time
     //
@@ -163,11 +166,7 @@ impl OrtError {
 
     #[cfg(debug_assertions)]
     pub fn debug_print(&self) {
-        use crate::{common::utils::zclean, syscall};
-        use alloc::ffi::CString;
-        let mut s = self.as_string();
-        let c_s = CString::new(zclean(&mut s)).unwrap();
-        syscall::write(2, c_s.as_ptr().cast(), c_s.count_bytes());
+        eprintln!("{}", self.as_string());
     }
 
     #[cfg(not(debug_assertions))]

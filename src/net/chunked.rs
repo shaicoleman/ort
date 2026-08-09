@@ -5,14 +5,12 @@
 //! Copyright (c) 2025 Graham King
 
 extern crate alloc;
-use alloc::ffi::CString;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::common::io::ReadLine;
 use crate::input::prompt::PromptReader;
-use crate::net::AsFd;
-use crate::{ErrorKind, OrtResult, Read, common::buf_read, ort_error, syscall};
+use crate::{ErrorKind, OrtResult, Read, common::buf_read, ort_error};
 
 /// Read a transfer encoding chunked body, chunk by chunk.
 ///
@@ -63,16 +61,7 @@ impl<R: Read, const MAX_CHUNK_SIZE: usize> ReadLine for ChunkedIterator<R, MAX_C
     }
 }
 
-impl<T: Read + AsFd, const MAX_CHUNK_SIZE: usize> AsFd for ChunkedIterator<T, MAX_CHUNK_SIZE> {
-    fn as_fd(&self) -> i32 {
-        self.r.as_fd()
-    }
-}
-
-impl<T: Read + AsFd, const MAX_CHUNK_SIZE: usize> PromptReader
-    for ChunkedIterator<T, MAX_CHUNK_SIZE>
-{
-}
+impl<T: Read, const MAX_CHUNK_SIZE: usize> PromptReader for ChunkedIterator<T, MAX_CHUNK_SIZE> {}
 
 /// Lending Iterator. This doesn't implement Iterator because that doesn't allow the Item
 /// to borrow from the iterator (so Item couldn't be &str).
@@ -118,9 +107,7 @@ impl<R: Read, const MAX_CHUNK_SIZE: usize> ChunkedIterator<R, MAX_CHUNK_SIZE> {
             let size = match usize::from_str_radix(size_str, 16) {
                 Ok(n) => n,
                 Err(_err) => {
-                    let c_s = CString::new("ERROR invalid chunked size: ".to_string() + size_str)
-                        .unwrap();
-                    syscall::write(2, c_s.as_ptr().cast(), c_s.count_bytes());
+                    eprintln!("ERROR invalid chunked size: {size_str}");
                     return Some(Err(ort_error(ErrorKind::ChunkedInvalidSize, "")));
                 }
             };

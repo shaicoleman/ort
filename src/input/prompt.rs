@@ -14,13 +14,14 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::chunked;
 use crate::cli::Env;
 use crate::common::buf_read::OrtBufReader;
 use crate::common::data::{Tool, ToolCall};
 use crate::common::error::Context;
-use crate::net::AsFd;
 use crate::output::logger::Logger;
-use crate::{OrtError, chunked};
+use std::sync::mpsc;
+use std::thread;
 
 use crate::ChatCompletionsResponse;
 use crate::Message;
@@ -38,29 +39,12 @@ use crate::input::args::PromptOpts;
 use crate::output::last_writer::LastWriter;
 use crate::output::writer::{CollectedWriter, ConsoleWriter, FileWriter};
 use crate::output::{OutputWriter, last_writer};
-use crate::syscall::{self, F_SETFL, O_NONBLOCK, SOCK_CLOEXEC, SOCK_STREAM};
 use crate::{ErrorKind, LastData};
 use crate::{Response, ThinkEvent};
-
-const EPOLL_WAIT_TIMEOUT_MS: i32 = 100;
 
 /// Same size as input/list.rs but likely could be much smaller
 /// Same size means the generic is shared, smaller code.
 const MAX_CHUNK_SIZE: usize = 128 * 1024;
-
-struct EpollFd(i32);
-
-impl EpollFd {
-    fn raw(&self) -> i32 {
-        self.0
-    }
-}
-
-impl Drop for EpollFd {
-    fn drop(&mut self) {
-        let _ = syscall::close(self.0);
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub fn run<W: Write + Send>(
@@ -173,117 +157,80 @@ pub fn run_multi<W: Write + Send>(
     let _ = w.write(msg.as_bytes());
     let _ = w.flush();
 
-    let epoll_fd = syscall::epoll_create(num_models as i32);
-    if epoll_fd < 0 {
-        return Err(ort_error(ErrorKind::Other, "epoll_create"));
-    }
-    let epoll_fd = EpollFd(epoll_fd);
-    let mut names = Vec::with_capacity(num_models); // debug
-    let mut active_prompts = Vec::with_capacity(num_models);
-    let mut active_writers = Vec::with_capacity(num_models);
-
-    // Start all the queries.
-    // We negotiate TLS one at a time, should start epoll earlier to do all at once.
+    let (tx, rx) = mpsc::channel();
+    let mut handles = Vec::with_capacity(num_models);
     for idx in 0..num_models {
-        let model_id = opts.models.get(idx).unwrap().clone();
-        names.push(model_id);
-
-        let mut active_prompt =
-            ActivePrompt::new(api_key.to_string(), cfg, messages.clone(), vec![], idx, env)?;
-        active_prompt.start()?;
-        let socket_fd = active_prompt.as_fd();
-
-        active_prompts.push(active_prompt);
-        active_writers.push(CollectedWriter::new());
-
-        syscall::fcntl(socket_fd, F_SETFL, SOCK_STREAM | SOCK_CLOEXEC | O_NONBLOCK);
-        let mut event = syscall::epoll_event {
-            events: syscall::EPOLLIN,
-            data: active_prompts.len() as u64 - 1,
-        };
-        if syscall::epoll_ctl(
-            epoll_fd.raw(),
-            syscall::EPOLL_CTL_ADD,
-            socket_fd,
-            &mut event,
-        ) < 0
-        {
-            return Err(ort_error(ErrorKind::Other, "epoll_ctl"));
-        }
-    }
-
-    let mut is_active = vec![true; num_models];
-    let mut remaining = num_models;
-    let mut ready_events = vec![syscall::epoll_event { events: 0, data: 0 }; num_models];
-    while remaining > 0 {
-        let num_ready = syscall::epoll_wait(
-            epoll_fd.raw(),
-            ready_events.as_mut_ptr(),
-            ready_events.len() as i32,
-            EPOLL_WAIT_TIMEOUT_MS,
+        let tx = tx.clone();
+        let api_key = api_key.to_string();
+        let cfg = cfg.clone();
+        let env = env.clone();
+        let messages = messages.clone();
+        handles.push(
+            thread::Builder::new()
+                .name(alloc::format!("ort-model-{idx}"))
+                .spawn(move || {
+                    let result = run_model_collect(api_key, cfg, env, messages, idx);
+                    let _ = tx.send(result);
+                })
+                .map_err(|err| ort_err(ErrorKind::Other, err.to_string().into()))?,
         );
-        if num_ready < 0 {
-            // Ctrl-C
-            break;
-        }
-        if num_ready == 0 {
-            continue;
-        }
+    }
+    drop(tx);
 
-        for evt in ready_events[..num_ready as usize].iter() {
-            let idx = evt.data as usize;
-            if !is_active[idx] {
-                continue;
+    let mut first_error = None;
+    for result in rx {
+        match result {
+            Ok(output) => {
+                w.write_all(output.as_bytes())?;
+                w.write_all(b"\n\n")?;
+                w.flush()?;
             }
-
-            let active_prompt = &mut active_prompts[idx];
-            let output_writer = &mut active_writers[idx];
-            //let name = &names[evt.data as usize];
-
-            // TODO: loop until WouldBlock?
-
-            match active_prompt.next() {
-                Ok(None) => {
-                    is_active[idx] = false;
-                    remaining -= 1;
-                    let socket_fd = active_prompt.as_fd();
-                    let mut event = syscall::epoll_event { events: 0, data: 0 };
-                    let _ = syscall::epoll_ctl(
-                        epoll_fd.raw(),
-                        syscall::EPOLL_CTL_DEL,
-                        socket_fd,
-                        &mut event,
-                    );
-
-                    let stats = active_prompt.stop();
-                    output_writer.write(Response::Stats(stats))?;
-                    output_writer.stop(true)?;
-
-                    let _ = w.write(output_writer.output.as_ref().unwrap().as_bytes());
-                    let _ = w.write("\n\n".as_bytes());
-                    let _ = w.flush();
-                }
-                Ok(Some(out)) => {
-                    for event in out {
-                        output_writer.write(event.clone())?;
-                    }
-                }
-                Err(OrtError {
-                    kind: ErrorKind::WouldBlock,
-                    ..
-                }) => {
-                    // we read all the data, back to epoll_wait
-                }
-                Err(err) => {
-                    utils::print_string(c"active_prompt.next: ", &err.as_string());
-                }
+            Err(err) => {
+                utils::print_string(c"active_prompt.next: ", &err.as_string());
+                first_error.get_or_insert(err);
             }
         }
     }
-    Ok(())
+
+    for handle in handles {
+        if handle.join().is_err() && first_error.is_none() {
+            first_error = Some(ort_error(ErrorKind::Other, "model thread panicked"));
+        }
+    }
+
+    first_error.map_or(Ok(()), Err)
 }
 
-pub trait PromptReader: ReadLine + AsFd {}
+fn run_model_collect(
+    api_key: String,
+    cfg: Cfg,
+    env: Env,
+    messages: Vec<Message>,
+    model_idx: usize,
+) -> OrtResult<String> {
+    let mut active_prompt = ActivePrompt::new(api_key, &cfg, messages, vec![], model_idx, &env)?;
+    let mut output_writer = CollectedWriter::new();
+    active_prompt.start()?;
+    loop {
+        match active_prompt.next()? {
+            None => {
+                output_writer.write(Response::Stats(active_prompt.stop()))?;
+                output_writer.stop(true)?;
+                return output_writer
+                    .output
+                    .take()
+                    .ok_or_else(|| ort_error(ErrorKind::ResponseStreamError, "missing output"));
+            }
+            Some(events) => {
+                for event in events {
+                    output_writer.write(event)?;
+                }
+            }
+        }
+    }
+}
+
+pub trait PromptReader: ReadLine {}
 
 pub struct ActivePrompt {
     api_key: String,
@@ -372,9 +319,9 @@ impl ActivePrompt {
         let (host, port, base_path) = http::split_url(&self.cfg.base_url);
         self.start = Some(time::Ticks::now());
         let addrs = if self.cfg.dns.is_empty() {
-            let ips = unsafe { resolver::resolve(host).context("resolver::resolve")? };
+            let ips = resolver::resolve(host).context("resolver::resolve")?;
             ips.into_iter()
-                .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+                .map(|ip| SocketAddr::new(ip, port))
                 .collect()
         } else {
             self.cfg
@@ -611,10 +558,4 @@ impl ActivePrompt {
             .unwrap_or(false)
     }
     */
-}
-
-impl AsFd for ActivePrompt {
-    fn as_fd(&self) -> i32 {
-        self.reader.as_ref().unwrap().as_fd()
-    }
 }

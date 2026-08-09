@@ -1,16 +1,15 @@
 # Install
 
-1. Install rust from [rust-lang.org](https://rust-lang.org/) or your package manager, any version should work.
-2. Install the Rust version and component we need: `rustup toolchain install --profile minimal nightly-2026-03-25`
-3. Install `ort`:
+1. Install Rust from [rust-lang.org](https://rust-lang.org/) or your package manager.
+2. Install `ort`:
 
 ```
-cargo +nightly-2026-03-25 install --locked ort-openrouter-cli
+cargo install --locked ort-openrouter-cli
 ```
 
 The binary is called `ort`.
 
-Linux / x86_64 only. Uses Linux specific syscalls and x86_64 specific instrinsics.
+Supported on platforms supported by Rust, rustls, and the system certificate loader, including Linux, macOS, and Windows.
 
 If you consider your online activity very high risk (don't use Open Router then!) please review [SECURITY.md](SECURITY.md).
 
@@ -18,7 +17,7 @@ If you consider your online activity very high risk (don't use Open Router then!
 
 `ort` sends your prompts to AI models on [openrouter.ai](https://openrouter.ai/).
 
-It is built the old fashioned way, in solid Rust. It doesn't slow you down with Python interpreters. This is a compact ~220 KiB ELF binary. It does not use the Rust std library or any external Rust crates, not even libc. It is statically linked.
+It is built the old fashioned way, in solid Rust. It doesn't slow you down with Python interpreters.
 
 It's direct. Use the default model model with no fuss: `ort "What is the capital of France?"`. And if you mess up, it tells you straight: `OPENROUTER_API_KEY is not set`. That's an environment variable.
 
@@ -38,7 +37,7 @@ It's a global citizen. Pass `-ws` and it will enable OpenRouter's `web_search` a
 
 As an honest CLI, it cares about the small stuff. For humans there's ANSI codes. If you pipe the output somewhere else, it's clean ASCII. And you can pipe input in too. You do you.
 
-Harking from a time when we trusted each other, it doesn't check TLS certificates, and because we know our neighbours, it uses hard-coded DNS if you set `dns` in the config file - you should. I don't mind telling you, those two can get the city folks riled up.
+It uses rustls for TLS with the system certificate store. If you set `dns` in the config file it connects to that IP address directly while still using the service hostname for TLS verification.
 
 In short, `ort` is an honest CLI for openrouter, like it says on the box.
 
@@ -75,9 +74,7 @@ The prompt itself can be text `ort Say hello` or come from a file `ort @/data/pr
 
 ## Build
 
-`ort` has both a debug and a release build. The debug build and the tests are normal: `cargo build` and `cargo test` from workspace root.
-
-To build in release mode use `./build_release.sh`. This tries to make the smallest binary possible. It uses immediate abort panic, and specific RUSTFLAGS. Running `cargo build --release` alone will not work.
+`ort` has normal debug and release builds: `cargo build`, `cargo test`, and `cargo build --release --locked` from the workspace root.
 
 ## tmux
 
@@ -174,7 +171,7 @@ So far I have only tested it with `openai/gpt-5.4-mini`, `openai/gpt-oss-120b:ex
 
 `art` includes a default system prompt explaining the tools. That is nearly always what you want, but you can `-s <here>` to replace it, or in config file just like `ort. Special strings `$PWD` and `$DATE` are replaced with the current working directory, and the output of shell `date` command.
 
-The `prompt` file is the initial prompt (the `@` is required here). We then watch (with `inotify`) that file for a change, which is the next prompt. So instead of a CLI, the interface is that `prompt` file that you edit with your own editor, and on save the new prompt is sent to the agent. Stdout shows the agent output.
+The `prompt` file is the initial prompt (the `@` is required here). We then watch that file for a change, which is the next prompt. So instead of a CLI, the interface is that `prompt` file that you edit with your own editor, and on save the new prompt is sent to the agent. Stdout shows the agent output.
 
 The philosophy is that I already have a very good editor (`nvim`) and window manager (`tmux`) so I don't need the agent CLI to provide these. Run `ort agent` in tmux, split the window vertically about 80 / 20, and run `vim /home/graham/prompt` in the bottom 20%.
 
@@ -252,7 +249,7 @@ tmux select-pane -t 0
 
 ## Development
 
-We do our own DNS resolution (of course!). Currently that's an A query to the first `nameserver` defined in `/etc/resolv.conf` or if there isn't one `127.0.0.53`. A resolver will need to be running there. On modern Linux that's `systemd-resolved`. `ort` does not check `/etc/hosts`, and does not support IPv6. We only do this query if you forgot to set `.config/ort.json` values `settings / dns`. See "Performance" section and example config file.
+DNS uses the system resolver unless `dns` is set in the config file. The `dns` setting remains an IPv4 address override for the selected service.
 
 The most recent call is logged in `~/.cache/ort/log.jsonl`. Request JSON on the first line, then all the response lines.
 
@@ -266,4 +263,3 @@ NVIDIA runs a model hub at [build.nvidia.com](https://build.nvidia.com) with som
 1. Create a new config file in `XDG_CONFIG_HOME` and run ort as `ort --cfg <new_config>`. Set `base_url: integrate.api.nvidia.com/v1` and set `api_key: <here>`.
 1. If you cache the IP address is must be the IP of `integrate.api.nvidia.com` (AWS load balancer). That's optional.
 1. `ort list --cfg nrt.cfg` should now work
-

@@ -5,12 +5,10 @@
 //! Copyright (c) 2025 Graham King
 
 extern crate alloc;
-use core::ffi::c_void;
-
 use alloc::string::String;
+use std::io::Write as _;
 
 use crate::common::error::{ort_err, ort_error};
-use crate::syscall;
 use crate::{ErrorKind, OrtResult, Response, ThinkEvent, Write, common::stats};
 
 pub struct ConsoleWriter<'a, W: Write + Send> {
@@ -281,15 +279,14 @@ pub struct StdoutWriter {}
 
 impl Write for StdoutWriter {
     fn write(&mut self, buf: &[u8]) -> OrtResult<usize> {
-        let bytes_written = syscall::write(1, buf.as_ptr() as *const c_void, buf.len());
-        if bytes_written >= 0 {
-            Ok(bytes_written as usize)
-        } else {
-            Err(ort_error(ErrorKind::StdoutWriteFailed, ""))
-        }
+        std::io::stdout()
+            .write(buf)
+            .map_err(|_| ort_error(ErrorKind::StdoutWriteFailed, ""))
     }
 
     fn flush(&mut self) -> OrtResult<()> {
-        Ok(())
+        std::io::stdout()
+            .flush()
+            .map_err(|_| ort_error(ErrorKind::StdoutWriteFailed, ""))
     }
 }

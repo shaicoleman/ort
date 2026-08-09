@@ -14,13 +14,12 @@ use alloc::vec::Vec;
 
 use crate::common::error::ort_err;
 use crate::common::utils;
-use crate::net::AsFd;
 use crate::{
     Context, ErrorKind, OrtError, OrtResult, Read, TcpSocket, TlsStream, Write, common::buf_read,
     common::io::ReadLine, ort_error,
 };
 
-/// How long to wait for 'connect' syscall.
+/// How long to wait for a TCP connection.
 /// Everyone blackholes the initial SYN so we can't wait for a rejection.
 /// Default timeout is about 2 minutes. Change to 2 seconds.
 const SOCKET_CONNECT_TIMEOUT_MS: i32 = 2000;
@@ -67,12 +66,6 @@ impl<R: Read> Read for ContentLengthReader<R> {
         let n = self.inner.read(&mut buf[..to_read])?;
         self.remaining -= n;
         Ok(n)
-    }
-}
-
-impl<R: Read + AsFd> AsFd for ContentLengthReader<R> {
-    fn as_fd(&self) -> i32 {
-        self.inner.as_fd()
     }
 }
 
@@ -418,12 +411,7 @@ pub fn split_url(url: &str) -> (&str, u16, &str) {
 /// in settings/dns.
 fn connect(addrs: Vec<SocketAddr>) -> OrtResult<TcpSocket> {
     for addr in addrs {
-        let addr_v4 = match addr {
-            SocketAddr::V4(v4) => v4,
-            _ => continue,
-        };
-        let sock = TcpSocket::new()?;
-        if sock.connect(&addr_v4, SOCKET_CONNECT_TIMEOUT_MS).is_ok() {
+        if let Ok(sock) = TcpSocket::connect(addr, SOCKET_CONNECT_TIMEOUT_MS) {
             return Ok(sock);
         }
     }

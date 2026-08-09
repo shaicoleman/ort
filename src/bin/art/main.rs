@@ -8,23 +8,12 @@
 use ort_openrouter_cli::{ErrorKind, OrtResult, StdoutWriter, args, cli, config, ort_error};
 
 mod agent;
-mod inotify;
 mod output;
 mod system_prompt;
 mod tools;
 
 fn main() -> std::process::ExitCode {
     let env = build_env();
-    /*
-    let is_pipe_input = !syscall::isatty(STDIN_FILENO);
-    let stdin = if is_pipe_input {
-        let mut buffer = String::with_capacity(8 * 1024);
-        buf_read::fd_read_to_string(STDIN_FILENO, &mut buffer);
-        Some(buffer)
-    } else {
-        None
-    };
-    */
     let cli_args: Vec<String> = std::env::args().collect();
     let args::Cmd::Prompt(cli_opts) = args::parse_prompt_args(&cli_args, None /*stdin*/).unwrap()
     else {
@@ -57,27 +46,31 @@ fn main() -> std::process::ExitCode {
 }
 
 fn build_env() -> cli::Env {
-    // The environment variable are already in memory, above stack pointer on start.
-    // Release mode build uses that, never copies them.
-    // Rust's debug mode copies them onto the heap. Use `leak` to make them static again.
-    macro_rules! env_str {
-        ($name:literal) => {
-            std::env::var($name).ok().map(|v| {
-                let s: &'static str = v.leak();
-                s
-            })
-        };
-    }
-
     cli::Env {
-        HOME: env_str!("HOME"),
-        PWD: env_str!("PWD"),
-        TMUX_PANE: env_str!("TMUX_PANE"),
-        XDG_CONFIG_HOME: env_str!("XDG_CONFIG_HOME"),
-        XDG_CACHE_HOME: env_str!("XDG_CACHE_HOME"),
-        OPENROUTER_API_KEY: env_str!("OPENROUTER_API_KEY"),
-        NVIDIA_API_KEY: env_str!("NVIDIA_API_KEY"),
+        HOME: env_value(&["HOME", "USERPROFILE"]),
+        PWD: env_value(&["PWD"]).or_else(current_dir),
+        TMUX_PANE: env_value(&["TMUX_PANE"]),
+        XDG_CONFIG_HOME: env_value(&["XDG_CONFIG_HOME", "APPDATA"]),
+        XDG_CACHE_HOME: env_value(&["XDG_CACHE_HOME", "LOCALAPPDATA"]),
+        OPENROUTER_API_KEY: env_value(&["OPENROUTER_API_KEY"]),
+        NVIDIA_API_KEY: env_value(&["NVIDIA_API_KEY"]),
     }
+}
+
+fn env_value(names: &[&str]) -> Option<&'static str> {
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|value| value.leak() as &'static str)
+}
+
+fn current_dir() -> Option<&'static str> {
+    std::env::current_dir()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+        .map(|value| value.leak() as &'static str)
 }
 
 fn get_api_key(env: &cli::Env, cfg: &config::Cfg) -> OrtResult<String> {

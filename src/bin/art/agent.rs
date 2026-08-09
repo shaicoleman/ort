@@ -6,22 +6,19 @@
 //! Copyright (c) 2026 Graham King
 
 extern crate alloc;
-use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
-use ort_openrouter_cli::{ort_err, syscall};
+use ort_openrouter_cli::ort_err;
 
-use core::{ffi::c_void, mem::MaybeUninit};
-use std::fs;
-
-use crate::inotify;
 use crate::ort_error;
 use ort_openrouter_cli::{
     ActivePrompt, Content, ErrorKind, Message, OrtResult, OutputWriter as _, Response, Role, Stats,
     Tool, Write, cli::Env, config,
 };
+use std::fs;
+use std::time::{Duration, SystemTime};
 
 use super::output::AgentWriter;
 use super::tools;
@@ -35,16 +32,8 @@ pub fn run<W: Write + Send>(
     mut messages: Vec<Message>,
     w_core: &mut W,
 ) -> OrtResult<()> {
-    // Watch the file immediately
     let filename = cfg.prompt_filename.as_ref().unwrap().to_string();
-    let filename_ptr = CString::new(filename.to_string()).unwrap();
-    let ifd = inotify::inotify_init1(0);
-    let _wd = inotify::inotify_add_watch(
-        ifd,
-        filename_ptr.as_ptr().cast(),
-        // IN_MOVED_TO should happen with a rename-and-move save, but I don't see it
-        inotify::IN_MOVED_TO | inotify::IN_CLOSE_WRITE,
-    );
+    let mut last_modified = modified_time(&filename)?;
 
     // Load AGENTS.md
     if let Ok(agents_md) = fs::read_to_string("AGENTS.md") {
@@ -99,38 +88,29 @@ pub fn run<W: Write + Send>(
         output_writer.write(Response::Stats(total_stats.clone()))?;
 
         // Wait for the next user prompt
-        let Some(prompt) = next_prompt(ifd, &filename)? else {
-            break;
-        };
+        let prompt = next_prompt(&filename, &mut last_modified)?;
         messages.push(Message::user(prompt.clone()));
         output_writer.write(Response::Prompt(prompt))?;
     }
-
-    Ok(())
 }
 
 /// Wait for next user prompt
-fn next_prompt(ifd: i32, prompt_filename: &str) -> OrtResult<Option<String>> {
-    let mut ie = MaybeUninit::<inotify::inotify_event>::uninit();
-    let res = syscall::read(
-        ifd,
-        ie.as_mut_ptr() as *mut c_void,
-        size_of::<inotify::inotify_event>(),
-    );
-    if res <= 0 {
-        return Ok(None);
+fn next_prompt(prompt_filename: &str, last_modified: &mut SystemTime) -> OrtResult<String> {
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let modified = modified_time(prompt_filename)?;
+        if modified > *last_modified {
+            *last_modified = modified;
+            return fs::read_to_string(prompt_filename)
+                .map_err(|err| ort_err(ErrorKind::Other, err.to_string().into()));
+        }
     }
-    //let ie = unsafe { ie.assume_init() };
-    //let ie_str = utils::num_to_string(ie.mask);
-    //utils::print_string(c"mask: ", &ie_str);
+}
 
-    // If it was IN_MOVED_TO (the rename-and-move case) we need to add another
-    // inotify watch
-
-    // todo: Make an ErrorKind
-    let prompt = fs::read_to_string(prompt_filename)
-        .map_err(|err| ort_err(ErrorKind::Other, err.to_string().into()))?;
-    Ok(Some(prompt))
+fn modified_time(path: &str) -> OrtResult<SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|err| ort_err(ErrorKind::Other, err.to_string().into()))
 }
 
 #[allow(clippy::too_many_arguments)]

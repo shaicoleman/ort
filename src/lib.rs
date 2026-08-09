@@ -4,17 +4,10 @@
 //! MIT License
 //! Copyright (c) 2025 Graham King
 
-#![no_std]
-// feature(test) for benchmarking
-#![cfg_attr(test, feature(test))]
-
 mod common;
 mod input;
 mod net;
 mod output;
-pub mod syscall;
-
-pub use common::alloc::ArenaAlloc;
 pub use common::config;
 pub use common::data::{
     ChatCompletionsResponse, Choice, Content, Function, LastData, Message, Priority,
@@ -25,8 +18,6 @@ pub use common::file;
 pub use common::json_parser;
 pub use common::stats::Stats;
 pub use common::{io::Read, io::Write};
-// Only for panic_handler.rs
-pub use common::utils::num_to_string;
 
 pub use input::args;
 pub use input::cli;

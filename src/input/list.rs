@@ -30,9 +30,9 @@ pub fn run<W: Write + Send>(
 ) -> OrtResult<()> {
     let (host, port, base_path) = http::split_url(&cfg.base_url);
     let addrs = if cfg.dns.is_empty() {
-        let ips = unsafe { resolver::resolve(host).context("resolver::resolve")? };
+        let ips = resolver::resolve(host).context("resolver::resolve")?;
         ips.into_iter()
-            .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+            .map(|ip| SocketAddr::new(ip, port))
             .collect()
     } else {
         cfg.dns
@@ -165,7 +165,7 @@ pub fn run<W: Write + Send>(
         }
         let out_len = unsafe { ptr_out.offset_from(out.as_ptr()) as usize };
 
-        let _ = w.write(&out[..out_len]); // one syscall
+        let _ = w.write(&out[..out_len]);
     }
     Ok(())
 }

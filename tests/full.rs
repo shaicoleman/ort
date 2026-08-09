@@ -30,15 +30,28 @@ fn test_invalid_model_name() {
 
 #[test]
 fn test_hello() {
-    //const MODEL: &str = "openrouter/free";
-    const MODEL: &str = "meta-llama/llama-3.1-8b-instruct";
+    if shared::should_skip_live_tests() {
+        return;
+    }
+    let model = std::env::var("ORT_LIVE_TEST_MODEL")
+        .unwrap_or_else(|_| "meta-llama/llama-3.1-8b-instruct".to_string());
+    let priority =
+        std::env::var("ORT_LIVE_TEST_PRIORITY").unwrap_or_else(|_| "latency".to_string());
     let mut out = Vec::new();
 
-    // Need "-p latency" to avoid Chutes which can be very slow
-    let args: Vec<String> = ["ort", "-m", MODEL, "-p", "latency", "-r", "low", "Hello"]
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect();
+    let args: Vec<String> = [
+        "ort",
+        "-m",
+        model.as_str(),
+        "-p",
+        priority.as_str(),
+        "-r",
+        "low",
+        "Hello",
+    ]
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect();
     let ret = cli::main(&args, shared::env(), false, &mut out);
     assert!(matches!(ret, Ok(0)));
 
@@ -63,6 +76,9 @@ fn test_hello() {
 
 #[test]
 fn test_list() {
+    if shared::should_skip_live_tests() {
+        return;
+    }
     let mut out = Vec::new();
 
     let args: Vec<String> = ["ort", "list"].into_iter().map(|s| s.to_string()).collect();

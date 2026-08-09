@@ -9,15 +9,14 @@ extern crate alloc;
 use alloc::borrow::Borrow;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
-use alloc::ffi::CString;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use std::fs;
 
 use ort_openrouter_cli::{
-    ErrorKind, Function, OrtResult, Tool, ToolDisplay, ToolParameter, Write, file, json_parser,
-    ort_err, syscall::system, write_json_str,
+    ErrorKind, Function, OrtResult, Tool, ToolDisplay, ToolParameter, json_parser, ort_err,
+    write_json_str,
 };
 
 pub const ALL_TOOLS: &[&Tool] = &[&TOOL_READ, &TOOL_BASH, &TOOL_WRITE, &TOOL_EDIT];
@@ -231,10 +230,20 @@ impl BashTool {
 
 impl ActiveTool for BashTool {
     fn run(&self) -> OrtResult<String> {
-        let output = system(&self.command)?;
+        #[cfg(windows)]
+        let output = std::process::Command::new("cmd")
+            .args(["/C", &self.command])
+            .output();
+        #[cfg(not(windows))]
+        let output = std::process::Command::new("sh")
+            .args(["-c", &self.command])
+            .output();
+        let output = output.map_err(|err| ort_err(ErrorKind::ToolRun, err.to_string().into()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         Ok(success(
-            &[("exit_code", output.exit_code as usize)],
-            &[("stdout", &output.stdout), ("stderr", &output.stderr)],
+            &[("exit_code", output.status.code().unwrap_or(1) as usize)],
+            &[("stdout", &stdout), ("stderr", &stderr)],
         ))
     }
 
@@ -272,12 +281,9 @@ impl ActiveTool for WriteTool {
             let _ = fs::create_dir_all(dir_path);
         }
 
-        // Write the file
-        let mut c_path = [0u8; 128];
-        let end = self.path.len();
-        c_path[..end].copy_from_slice(self.path.as_bytes());
-        let mut target = unsafe { file::File::create(&c_path[..end + 1])? }; // + 1 for null byte
-        let num_bytes = target.write(self.content.as_bytes())?;
+        fs::write(&self.path, self.content.as_bytes())
+            .map_err(|err| ort_err(ErrorKind::ToolRun, err.to_string().into()))?;
+        let num_bytes = self.content.len();
 
         Ok(success(
             &[("bytes_written", num_bytes)],
@@ -339,12 +345,8 @@ impl ActiveTool for EditTool {
             content.replace_range(idx..idx + self.old_text.len(), &self.new_text);
         }
 
-        let c_path = CString::new(self.path.as_str()).map_err(|_err| {
-            let msg = self.path.to_string() + ". Edit path contains nul byte";
-            ort_err(ErrorKind::ToolRun, msg.into())
-        })?;
-        let mut target = unsafe { file::File::create(c_path.as_bytes_with_nul())? };
-        target.write(content.as_bytes())?;
+        fs::write(&self.path, content.as_bytes())
+            .map_err(|err| ort_err(ErrorKind::ToolRun, err.to_string().into()))?;
 
         Ok(success(&[], &[("path", &self.path)]))
     }

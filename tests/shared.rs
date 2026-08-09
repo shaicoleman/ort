@@ -8,6 +8,17 @@ use ort_openrouter_cli::cli::Env;
 
 pub const HELLO: [&str; 4] = ["assist", "help", "ello", "greet"];
 
+pub fn should_skip_live_tests() -> bool {
+    if std::env::var_os("ORT_RUN_LIVE_TESTS").is_none() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("OPENROUTER_API_KEY").is_some(),
+        "ORT_RUN_LIVE_TESTS requires OPENROUTER_API_KEY"
+    );
+    false
+}
+
 pub fn env() -> Env {
     macro_rules! env_str {
         ($name:literal) => {

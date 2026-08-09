@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use crate::common::error::ort_err;
 use crate::common::file;
 use crate::common::io::Write;
-use crate::{Context, Message, Priority, ReasoningEffort, syscall};
+use crate::{Context, Message, Priority, ReasoningEffort};
 use crate::{ErrorKind, OrtResult, cli::Env, common::utils, ort_error};
 
 /// To use a different endpoint set `base_url` in `${XDG_CONFIG_HOME}/ort.cfg`
@@ -105,7 +105,7 @@ pub struct Cfg {
     pub prompt: Option<String>,
 
     // If the prompt is '@<filename>' we save filename in here.
-    // Putting the prompt in a file allows us agent mode to watch it with `inotify`.
+    // Putting the prompt in a file allows agent mode to watch it for changes.
     pub prompt_filename: Option<String>,
 
     /// System prompt if not given at the cmd line
@@ -348,12 +348,20 @@ impl Cfg {
         // This one is more expensive so only do it if necessary
         if sp.contains("$DATE") {
             // Shelling to `date` is much simpler and shorter than converting kernel clock
-            match syscall::system("date") {
-                Ok(current_date) => sp = sp.replace("$DATE", &current_date.stdout),
+            match std::process::Command::new("date").output() {
+                Ok(output) if output.status.success() => {
+                    sp = sp.replace("$DATE", &String::from_utf8_lossy(&output.stdout))
+                }
+                Ok(output) => {
+                    let msg = "Failed running `date` to substitute $DATE in system prompt: "
+                        .to_string()
+                        + &String::from_utf8_lossy(&output.stderr);
+                    return Err(ort_err(ErrorKind::FailedFillingSystemPrompt, msg.into()));
+                }
                 Err(err) => {
                     let msg = "Failed running `date` to substitute $DATE in system prompt: "
                         .to_string()
-                        + &err.as_string();
+                        + &err.to_string();
                     return Err(ort_err(ErrorKind::FailedFillingSystemPrompt, msg.into()));
                 }
             };

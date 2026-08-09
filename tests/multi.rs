@@ -10,6 +10,9 @@ mod shared;
 
 #[test]
 fn test_multi() {
+    if shared::should_skip_live_tests() {
+        return;
+    }
     // Pick cheap or reliably free ones
     // google/gemma-3-4b-it
     // mistralai/mistral  # hitting rate limit

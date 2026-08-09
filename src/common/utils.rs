@@ -5,15 +5,15 @@
 //! Copyright (c) 2025 Graham King
 
 extern crate alloc;
-use alloc::ffi::CString;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use core::ffi::{c_str::CStr, c_void};
+use core::ffi::c_str::CStr;
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli::Env;
-use crate::common::{dir, file, time};
-use crate::{ErrorKind, OrtResult, ort_error, syscall};
+use crate::{ErrorKind, OrtResult, ort_error};
 
 /// Converts the number to a string, putting it plus a carriage return into `buf`.
 /// `buf` must be big enough to hold the largest possible number of digits in
@@ -175,10 +175,8 @@ pub(crate) fn print_hex(prefix: &CStr, v: &[u8]) {
 
 #[allow(unused)]
 pub(crate) fn print_string(prefix: &CStr, s: &str) {
-    let msg = CString::new(zclean(&mut s.to_string())).unwrap();
-    let _ = syscall::write(1, prefix.as_ptr().cast::<c_void>(), prefix.count_bytes());
-    let _ = syscall::write(1, msg.as_ptr().cast::<c_void>(), msg.count_bytes());
-    let _ = syscall::write(1, c"\n".as_ptr().cast::<c_void>(), c"\n".count_bytes());
+    let prefix = prefix.to_string_lossy();
+    let _ = writeln!(std::io::stdout(), "{prefix}{}", zclean(&mut s.to_string()));
 }
 
 /// Replace any null bytes with an underscore, making it C-safe
@@ -236,48 +234,21 @@ pub fn tmux_pane_id(tmux_pane_var: &str, buf: &mut [u8]) -> usize {
 
 /// Create this directory if necessary. Does not create ancestors.
 pub fn ensure_dir_exists(dir: &str) {
-    let cs = CString::new(dir).unwrap();
-    if !path_exists(cs.as_ref()) {
-        syscall::mkdir(cs.as_ptr(), 0o755);
-    }
+    let _ = std::fs::create_dir(dir);
 }
 
 /// Does this file path exists, and is accessible by the user?
 pub(crate) fn path_exists(path: &CStr) -> bool {
-    syscall::access(path.as_ptr(), syscall::F_OK) == 0
+    std::fs::metadata(path.to_string_lossy().as_ref()).is_ok()
 }
 
 /// Read a file into memory
 pub(crate) fn filename_read_to_bytes(filename: &str) -> Result<Vec<u8>, &'static str> {
-    let cs = CString::new(filename).unwrap();
-    let fd = match syscall::open(cs.as_ptr(), syscall::O_RDONLY, 0) {
-        Ok(fd) => fd,
-        Err(v) if v == "Permission denied" => {
-            return Err(v);
-        }
-        Err(_) => {
-            return Err("NOT FOUND");
-        }
-    };
-
-    let mut content = Vec::new();
-    let mut buffer = [0u8; 4096];
-
-    loop {
-        let bytes_read = syscall::read(fd, buffer.as_mut_ptr() as *mut c_void, buffer.len());
-
-        if bytes_read < 0 {
-            let _ = syscall::close(fd);
-            return Err("READ ERROR");
-        }
-        if bytes_read == 0 {
-            break;
-        }
-        let bytes_read = bytes_read as usize; // we checked, it's positive
-        content.extend_from_slice(&buffer[..bytes_read]);
-    }
-
-    Ok(content)
+    std::fs::read(filename).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => "NOT FOUND",
+        std::io::ErrorKind::PermissionDenied => "Permission denied",
+        _ => "READ ERROR",
+    })
 }
 
 /// Read a text file into memory
@@ -290,30 +261,26 @@ pub fn filename_read_to_string(filename: &str) -> Result<String, &'static str> {
 /// Find the most recent file in `dir` that starts with `filename_prefix`.
 /// Uses the minimal amount of disk access to go as fast as possible.
 pub fn most_recent(dir: &str, filename_prefix: &str) -> OrtResult<String> {
-    let c_dir = CString::new(dir)
-        .map_err(|_| ort_error(ErrorKind::FileReadFailed, "Null byte in most_recent dir"))?;
-    let dir_files = dir::DirFiles::new(c_dir.as_c_str())?;
-
-    let mut most_recent_file: Option<(String, time::Instant)> = None;
-    for name in dir_files {
-        if !name.starts_with(filename_prefix) {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|_| ort_error(ErrorKind::DirOpenFailed, "read_dir returned error"))?;
+    let mut most_recent_file = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(filename_prefix) || !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        let path = dir.to_string() + "/" + &name;
-        let c_name = CString::new(path.clone()).map_err(|_| {
-            ort_error(
-                ErrorKind::FileReadFailed,
-                "Null byte in most_recent_file name",
-            )
-        })?;
-        let modified_time = file::last_modified(c_name.as_c_str())?;
-
-        if let Some((_, prev_time)) = &most_recent_file {
-            if modified_time > *prev_time {
-                most_recent_file = Some((path, modified_time));
-            }
-        } else {
-            most_recent_file = Some((path, modified_time));
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let path = entry.path().to_string_lossy().into_owned();
+        if most_recent_file
+            .as_ref()
+            .is_none_or(|(_, previous)| modified > *previous)
+        {
+            most_recent_file = Some((path, modified));
         }
     }
 
@@ -329,15 +296,15 @@ pub fn most_recent(dir: &str, filename_prefix: &str) -> OrtResult<String> {
 
 /// Generate a hex string to use as the X-Session-Id
 pub(crate) fn generate_session_id() -> String {
-    let mut buf = [0u8; 8];
-    syscall::getrandom(&mut buf);
-    const HEX: &[u8] = b"0123456789abcdef";
-    let mut s = String::with_capacity(buf.len() * 2);
-    for b in buf {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0xf) as usize] as char);
-    }
-    s
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let value = nanos
+        ^ u64::from(std::process::id()).rotate_left(17)
+        ^ COUNTER.fetch_add(1, Ordering::Relaxed);
+    alloc::format!("{value:016x}")
 }
 
 #[cfg(test)]
